@@ -59,6 +59,21 @@ RT.util = (function () {
   /* ── Persistence ─────────────────────────────────────────────────────── */
   const PREFIX = 'rt-fishmystery-v2-';
 
+  // Seed the graphics manager before it first opens this edition's settings.
+  // The old game and any newer choice both keep their own stored records.
+  try {
+    const oldKey = 'narbe-graphics-game-fishmystery';
+    const newKey = oldKey + '-v2';
+    if (localStorage.getItem(newKey) === null) {
+      const old = JSON.parse(localStorage.getItem(oldKey) || 'null');
+      if (old?.migrated === true && ['hub', 'low', 'standard', 'high'].includes(old.choice)) {
+        localStorage.setItem(newKey, JSON.stringify({
+          version: 1, migrated: true, choice: old.choice, legacy: null
+        }));
+      }
+    }
+  } catch (_) { /* With storage disabled, inherit the Hub setting. */ }
+
   function load(key, fallback) {
     try {
       // Existing saves use the same 40 missions and versioned schema.
