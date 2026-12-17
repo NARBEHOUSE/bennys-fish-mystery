@@ -1614,7 +1614,7 @@ RT.art = (function () {
     }
   }
 
-  function updateRodRig(rig, amount, bobberWorldPos) {
+  function updateRodRig(rig, amount, bobberWorldPos, breakAge=null) {
     const segs = rig.userData.segs;
     if (rig.userData.net) {
       /* A net does not bend, and it is not swung. It TIPS as it goes down -
@@ -1639,6 +1639,16 @@ RT.art = (function () {
     else _bobV.copy(bobberWorldPos);
     if(action?.follow>0)loadBlank(rig,_bobV,action);
     u.tipEye.getWorldPosition(_tipV);
+    // A parted line has a free end, no longer tied to the submerged weight.
+    // Pull it back quickly, then let the final loop fall against the tip.
+    let curl=0;
+    if(breakAge!==null){
+      const loose=1-Math.exp(-14*breakAge);
+      const left=1-U.smoothstep(U.clamp(breakAge/.64,0,1));
+      _bobV.lerp(_tipV,loose);
+      _bobV.y-=.46*loose*left;
+      curl=loose*left;
+    }
     const span=_tipV.distanceTo(_bobV), tension=action?.tension??U.clamp(amount||0,0,1);
     const air=action?.pay||0;
     // Keep the belly clear of the lake unless the terminal tackle sinks.
@@ -1652,6 +1662,12 @@ RT.art = (function () {
       _v3.y += belly*(air*Math.min(span*.062,1.38)-sag);
       _v3.x += belly*drift;
       _v3.z += belly*drift*.45;
+      if(curl){
+        const wave=curl*t*Math.sin(7*t-18*breakAge);
+        _v3.x+=wave*.19;
+        _v3.z+=wave*.16;
+        _v3.y+=curl*belly*.35;
+      }
       line.worldToLocal(_v3);
       pos.setXYZ(i, _v3.x, _v3.y, _v3.z);
     }
@@ -1824,19 +1840,22 @@ RT.art = (function () {
     const drops=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),film,22);
     drops.frustumCulled=false;drops.renderOrder=4;group.add(drops);
     group.visible=false;
-    group.userData.step=(t,heavy,force)=>{
-      const size=(heavy?1.28:1)*(.73+.46*force);
-      film.opacity=.91*(1-t)*(1+t);
+    group.userData.step=(t,heavy,force,spray=null)=>{
+      // During a strike the water shader supplies the ripples. Only the
+      // shallowest hits displace enough water to throw drops into the air.
+      const sprayOnly=spray!==null;
+      const size=(heavy?1.28:1)*(.73+.46*force)*(sprayOnly?.56+.44*spray:1);
+      film.opacity=(sprayOnly?.69*spray:.91)*(1-t)*(1+t);
       for(let i=0;i<rings.length;i++){
         const age=t-i*.104;
-        rings[i].visible=age>=0;
+        rings[i].visible=!sprayOnly && age>=0;
         rings[i].scale.setScalar(size*(.1+2.36*Math.pow(Math.max(0,age),.76)));
       }
       drops.visible=t<.53;
       if(!drops.visible)return;
       for(let i=0;i<drops.count;i++){
         const a=i*2.4, k=t/(.28+.23*(i%7)/6);
-        const radius=(.034+.015*(i%3))*size*(1-k*k);
+        const radius=(.034+.015*(i%3))*size*(1-k*k)*(sprayOnly?.64:1);
         const d=(.045+k*(.32+.23*(i%5)))*size;
         temp.position.set(d*Math.cos(a),k*(1-k)*(1.48+.5*(i%4))*size,d*Math.sin(a));
         temp.scale.setScalar(Math.max(0,radius));temp.scale.y*=2.15;

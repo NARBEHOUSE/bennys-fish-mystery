@@ -177,7 +177,7 @@ RT.world = (function(T,A,V,U){
       sun.intensity=2.07*(1-.48*gloom);
       hemi.intensity=1.12*(1+.29*gloom);
     }
-    function update(dt,camera,focus,bobber,hull,dredge) {
+    function update(dt,camera,focus,bobber,hull,dredge,rush) {
       if(camera) {
         sky.position.copy(camera);
         trees.userData.update(camera,fog.far,hull);
@@ -187,7 +187,7 @@ RT.world = (function(T,A,V,U){
         sun.target.position.copy(focus);
         sun.position.copy(focus).add(SUN);
       }
-      stage.step(dt,focus,bobber,gloom,still,dredge);
+      stage.step(dt,focus,bobber,gloom,still,dredge,rush);
     }
     function resume(reduced=cfg.reducedMotion){
       still=!!reduced;stage.reset();

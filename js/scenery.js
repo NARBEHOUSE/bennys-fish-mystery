@@ -153,6 +153,8 @@ RT.scenery = (function (T, A, U) {
     entry('trail',new T.Vector4()); entry('floatPos',new T.Vector4());
     entry('speed',0); entry('fishing',0); entry('mirror',null); entry('project',new T.Matrix4());
     entry('hasMirror',0);
+    entry('rushTarget',new T.Vector4()); entry('rushMotion',new T.Vector4()); entry('rushAge',0);
+    entry('rushWater',new T.Vector4()); // depth haze, surface disturbance, thrash, departure
     const silt=makeSilt(shared);
     const skyMat=new T.ShaderMaterial({
       uniforms:shared,side:T.BackSide,depthWrite:false,
@@ -188,6 +190,86 @@ RT.scenery = (function (T, A, U) {
         uniform mat4 project;
         uniform sampler2D siltMap;
         uniform vec4 siltPath, siltSpan;
+        uniform vec4 rushTarget, rushMotion, rushWater;
+        uniform float rushAge;
+        // Soft profile beneath the surface. Keep the pattern in water space
+        // so a fast pass never paints over the boat, the rod or dry land.
+        void passingShadow(vec2 p,vec2 chop,inout vec3 col,inout float alpha){
+          if(rushTarget.z<=0.)return;
+          vec2 offset=(p-rushTarget.xy)/rushTarget.z;
+          vec2 axis=rushMotion.xy;
+          vec2 q=vec2(dot(offset,axis),dot(offset,vec2(-axis.y,axis.x)));
+          if(abs(q.y)>1.85 || abs(q.x)>2.55)return;
+          // Limit the perspective correction so the nearer fin never
+          // stretches all the way to the boat on a long cast.
+          vec2 eye=rushTarget.xy-cameraPosition.xz;
+          float range=max(.1,length(eye));
+          float sight=cameraPosition.y/range;
+          float distant=1.-smoothstep(.06,.16,sight);
+          float perspective=1.+dot(p-rushTarget.xy,eye)/(range*range);
+          q/=mix(1.,max(.4,perspective),distant);
+          q.y*=mix(clamp(sight*1.8,.50,1.),.215,distant);
+          vec2 flow=texture2D(noiseMap,p*.29+seconds*vec2(.05,-.18)).rg-.5;
+          vec2 warped=q+chop*.14+flow*.023;
+          float s=rushMotion.z-warped.x;
+          float tail=smoothstep(.21,.93,s);
+          // The impact whips the tail sideways. The head turns first,
+          // into open water, and the rest follows the same curved path.
+          float away=sign(dot(eye,vec2(-axis.y,axis.x)));
+          float kick=rushWater.z, drive=rushWater.w;
+          float bend=(.068*tail+kick*(.032+.093*tail))*sin(rushMotion.w-5.25*clamp(s,0.,.91));
+          float turn=away*drive*(.016+.105*clamp(warped.x,0.,1.));
+          float y=warped.y-.058*warped.x-bend-turn;
+          float a=abs(y);
+          // Rounded shoulders taper into a moving tail. Blur the fins
+          // into the surrounding water as they pass below the surface.
+          float width=.143*sqrt(max(0.,1.-pow(max(0.,1.-s*5.2),2.)));
+          width*=1.-.79*smoothstep(.22,.88,s);
+          float body=max(max(-s,s-.89),a-width);
+          float fin=length(vec2((s-.228-.86*a)*1.75,(a-.114)*1.24))-.124;
+          float rear=length(vec2((s-.55-.64*a)*1.52,(a-.063)*1.11))-.082;
+          float fan=max(max(.777-s+1.19*a,s-.897-.67*a),a-.146);
+          float edge=min(min(body,fan),min(fin,rear));
+          float veil=rushTarget.w;
+          float blur=.046+.077*(1.-veil)+.017*tail+.119*rushWater.x;
+          float core=1.-smoothstep(-blur,blur,edge);
+          float deep=1.-smoothstep(-.052,.153,edge);
+          float dark=veil*(.58*core+.42*deep)*(1.-.66*rushWater.x);
+          // Keep some sky reflection and moving caustics over the shape.
+          vec3 shade=vec3(.003,.016,.020)+col*clamp(.105+.14*flow.y+.44*chop.x,.045,.24);
+          col=mix(col,shade,dark);
+          alpha=max(alpha,.88*dark);
+          if(flatMode>.5 || rushAge< -1.5)return;
+
+          // A bow wave trails the shoulders, then broken ripples spread
+          // independently from where the line parted.
+          float bow=abs(length(vec2((s-.135)*.88,y))-.163);
+          float seam=abs(a-(.147+.114*max(0.,s-.19)));
+          float ridge=1.-smoothstep(.003,.044,mix(bow,seam,smoothstep(.12,.23,s)));
+          float foam=ridge*(1.-smoothstep(.21,.78,s))*veil*veil*.38;
+          if(rushAge>-.065){
+            float t=max(0.,rushAge+.065);
+            float radius=length(q+flow*.024+chop*.07);
+            float front=radius-.51*pow(t,.78);
+            float boil=1.-smoothstep(.003,.034,abs(front));
+            float ring=1.-smoothstep(.0,.023,abs(front+.061));
+            float froth=(1.-smoothstep(.0,.16,radius))*(1.-smoothstep(.13,.65,t));
+            foam+=(.53*boil+.28*ring+froth)*smoothstep(0.,.1,t)*(1.-smoothstep(.14,1.21,t));
+            // The wake outlives the body. Two short, turbulent strokes
+            // shear the water on either side of the departing tail.
+            vec2 wake=q-vec2(.19,.045*away);
+            float lag=t-.23-.33*clamp(q.x,-.3,.82);
+            float churn=smoothstep(0.,.17,lag)*(1.-smoothstep(.19,.87,lag));
+            float trail=length(vec2(wake.x*.49,wake.y-.14*wake.x)+flow*.056);
+            float roll=(1.-smoothstep(.06,.28,trail))*churn;
+            float bubbles=clamp(.29+flow.y*1.9+chop.x*4.,0.,1.);
+            foam+=roll*bubbles*.9;
+            col=mix(col,vec3(.16,.34,.33),roll*(.17+.22*bubbles)*(1.-.78*rushWater.x));
+          }
+          foam=clamp(foam*(.5+flow.x*1.3+chop.y*2.7)*rushWater.y,0.,.82);
+          col=mix(col,vec3(.76,.91,.89),foam);
+          alpha=max(alpha,foam);
+        }
         // The red channel measures how recently the magnet passed this
         // patch. The green channel tapers the plume during the final lift.
         void sediment(vec2 p, float dst, vec2 chop, inout vec3 col, inout float alpha) {
@@ -285,6 +367,7 @@ RT.scenery = (function (T, A, U) {
           float clear=fishing*(1.-smoothstep(21.,58.,dst));
           alpha=mix(alpha,.32,clear);
           col=mix(col,body,.27*clear);
+          passingShadow(p,slope,col,alpha);
           col*=1.-min(.74,trough);
           col=mix(col,vec3(.89,.96,.88),crest);
           alpha+=.46*(trough+crest);
@@ -359,7 +442,7 @@ RT.scenery = (function (T, A, U) {
         this.visible=true;
       }
     }
-    function step(dt, focus, bobber, gloom, still, dredge) {
+    function step(dt, focus, bobber, gloom, still, dredge, rush) {
       const u=shared, q=tier();
       u.detail.value=q==='high'?2:q==='low'?0:1;
       u.flatMode.value=+(flat||contrast());
@@ -368,11 +451,32 @@ RT.scenery = (function (T, A, U) {
       const moving=!(still||reduced()||u.flatMode.value);
       if(moving) u.seconds.value+=dt;
       silt.step(dt,dredge,moving);
+      if(rush){
+        // Age zero is the crack of the line. The snout passes the rig
+        // first, then the shoulders and a last flick as it dives away.
+        const t=rush.age, smooth=T.MathUtils.smoothstep;
+        const calm=still||reduced();
+        const rise=smooth(t,-.92,-.08), dive=1-smooth(t,.35,calm?1.1:.74);
+        const haze=smooth(rush.depthFt,2,19);
+        const kick=calm?0:smooth(t,-.05,.08)*(1-smooth(t,.26,.54));
+        const drive=calm?0:smooth(t,.08,.34);
+        // Keep the mouth at the hook through the break, then go from
+        // less than one body length per second to almost three.
+        const travel=calm ? .42 : .055+(t<0 ? 1.13*t+.14*t*t : .72*t+2.18*Math.max(0,t-.13)*drive);
+        const phase=calm ? 0 : 7*t+16*Math.min(.5,Math.max(0,t));
+        u.rushAge.value=calm?-2:t; // No moving wake in reduced motion.
+        u.rushTarget.value.set(rush.x,rush.z,rush.span,rise*dive);
+        u.rushMotion.value.set(rush.fx,rush.fz,travel,phase);
+        u.rushWater.value.set(haze,rush.surface,kick,drive);
+      }else u.rushTarget.value.z=0;
       const fp=u.floatPos.value;
       // Clear the surface for close, shallow takes. Deep tackle and
       // hooked fish emerge gradually as the line comes back up.
-      u.fishing.value=bobber?.visible ? 1-T.MathUtils.smoothstep(bobber.userData.workingDepth||0,3,10) : 0;
-      if(moving && bobber?.visible && bobber.userData?.surfaceRadius)
+      // Ease out the clear patch when the float goes under instead of
+      // changing the reflection across the whole lake on the break frame.
+      const clarity=rush ? 1-T.MathUtils.smoothstep(rush.age,.07,1.28) : bobber?.visible?1:0;
+      u.fishing.value=clarity*(1-T.MathUtils.smoothstep(rush?.depthFt||bobber?.userData?.workingDepth||0,3,10));
+      if(moving && bobber?.visible && bobber.userData?.surfaceRadius && !(rush && rush.age>-.14))
         fp.set(bobber.position.x,bobber.position.z,bobber.userData.surfaceRadius,bobber.userData.ripple);
       else fp.z=0;
       let wake=0;
@@ -392,6 +496,7 @@ RT.scenery = (function (T, A, U) {
       reset(){
         // No stale wake or mirrored camera after a jump from title to dock.
         fresh=false;previous=false;shared.speed.value=shared.hasMirror.value=0;
+        shared.rushTarget.value.z=0;
         silt.reset();
       },
       dispose(){silt.dispose();target?.dispose();skyMat.dispose();waterMat.dispose();}

@@ -2088,9 +2088,8 @@ RT.ui = (function () {
            it, because being unable to cast and not knowing why is the worst
            minute this game could give anybody. */
         stats = '<div class="releaseBadge">' + ic('warn') + ' Your rig is gone</div>' +
-                '<div class="releaseNote">The line came back bare. Nothing snagged, nothing broke ' +
-                '\u2014 it was simply <b>taken</b>.<br>Walt will set you up again, free. ' +
-                'Head back to the dock.</div>';
+                '<div class="releaseNote">A huge shadow swept under the line. One hard pull and it snapped.<br>' +
+                'Head back to the dock. Walt will replace your rig for free.</div>';
       } else if (o.netMiss) {
         stats = '<div class="releaseBadge">' + ic('warn') + ' ' + (o.tooDeep ? 'Too deep for a net' : 'Nothing in the net') + '</div>' +
                 '<div class="releaseNote">Dip it where the water is knee-deep along the shore.</div>';
@@ -2806,7 +2805,9 @@ RT.ui = (function () {
     const a = art || '';
     const the = a ? a + ' ' : '';
     let s;
-    if(o.litter){
+    if(o.type==='snap'){
+      s='A huge shadow swept under the line. One hard pull and it snapped. Your rig is gone. Head back to the dock. Walt will replace it for free.';
+    } else if(o.litter){
       s='Scooped up '+the+o.name+'.';
     } else if (o.type === 'fish' && o.netHaul) {
       /* A NETFUL, said the way it looks: how many, of what. It went through

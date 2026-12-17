@@ -806,6 +806,22 @@ RT.audio = (function () {
     noise(0.40, { freq: 700, freqTo: 120, vol: 0.16, delay: 0.06 });
   }
 
+  // A moving pressure wave, then a short churn just before the line parts.
+  function rigRush(side,surface) {
+    noise(.79,{freq:165,freqTo:510,attack:.53,vol:.34,q:.82,pan:-.52*side});
+    noise(.55,{delay:.39,freq:338,freqTo:490+990*surface,attack:.35,vol:.21,q:.74,pan:-.18*side});
+    tone(97,.26,{delay:.62,slideTo:49,vol:.095});
+  }
+
+  // A pair of tail beats moving off the other side of the line. The
+  // higher frequencies of the wash fall away with depth.
+  function rigKick(side,surface) {
+    noise(.26,{freq:710+620*surface,freqTo:118,attack:.026,vol:.32,q:.86,pan:.09*side});
+    tone(122,.21,{slideTo:47,vol:.115,pan:.12*side});
+    noise(.63,{delay:.12,freq:510+850*surface,freqTo:92,attack:.06,vol:.3,q:.84,pan:.45*side});
+    tone(87,.21,{delay:.15,slideTo:41,vol:.078,pan:.41*side});
+  }
+
   /** Scenery brushed in passing — a wake, and nothing else. (§6.6) */
   function wake() {
     noise(0.30, { freq: 1200, freqTo: 320, vol: 0.10 });
@@ -921,7 +937,7 @@ RT.audio = (function () {
     // fishmaster
     panTone, nothingThere, boatMotion, paddle, stopBoat,
     cast, chargeTick, aimTick, biteAlert, nibble, missionTick, release, spitHook, runWarn, lineSnap, reelStart, reelClick, reelStop, stopReelLoop, lineCreak, freeSpool,
-    splash, wake, castLand, hookSet, reelMotion,
+    splash, wake, castLand, hookSet, reelMotion, rigRush, rigKick,
     startEngine, updateEngine, stopEngine,
     cue, cleared, crash, bump, pickup, boost, stunt, shield,
     startWarning, stopWarning,

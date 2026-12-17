@@ -111,6 +111,7 @@ RT.game = (function () {
        enough to be a thing that happens to you, rare enough that it is a story
        rather than a tax. */
     SNAP_CHANCE:  0.014,
+    RUSH_TIME:    .94,     // seconds from the first wake to the break
     PAIR_CHANCE:  0.55,    // chance a spot has a shoal on both sides
     /* At least one shoal of the mission's own fish every OTHER spot. At one
        in three you could troll a long way past water that had nothing you
@@ -4302,8 +4303,7 @@ RT.game = (function () {
     const odds = { NOTHING: base.NOTHING * k, VALUABLE: base.VALUABLE, JUNK: base.JUNK * k };
     const r = rand();
     /* THE RIG GOES. Rare, and only on a hook - a net has nothing to lose and a
-       magnet is tied on. Whatever does it is never seen: the line simply comes
-       back bare, and that is the whole of what anybody on this lake knows. */
+       magnet is tied on. Only a shadow and a broken line give it away. */
     const rodNow = rodById(rodId || bestRodId()) || {};
     /* A rod worked past its rating loses rigs. Fishing ninety feet on a
        thirty-foot cane pole is not forbidden - you can take anything
@@ -4768,6 +4768,7 @@ RT.game = (function () {
     CHARGE:  'charge',     // holding to build power
     FLYING:  'flying',     // the line is in the air
     WAITING: 'waiting',    // waiting for a bite — sit here forever if you like
+    RUSH:    'rush',       // a shadow races the rig, with no reaction test
     HOOKING: 'hooking',    // fish on, waiting to be hooked — also forever
     REELING: 'reeling',
     /* The fish leaves the water, swings over the rail and drops into the boat.
@@ -5341,7 +5342,7 @@ RT.game = (function () {
       switch (run.state) {
         case S.FLYING: return blocked('Wait for the cast to land.');
         case S.HOOKING: case S.REELING: return blocked('Finish this catch before changing tackle.');
-        case S.LANDING: case S.CARD: return blocked('Finish this moment before changing tackle.');
+        case S.RUSH: case S.LANDING: case S.CARD: return blocked('Finish this moment before changing tackle.');
         case S.WAITING:
           if (run.echo?.lock || run.bite?.category === 'relic' || run.bite?.mystery)
             return blocked('A rare find is on this line. Bring it in first.');
@@ -6373,6 +6374,14 @@ RT.game = (function () {
       phase: 'reel',        // 'reel' | 'warn' | 'run'
       phaseT: 0, runLen: 0, seed: seed
     };
+    // A heavy take stays down and gives up only part of the line.
+    // Keep the end of the line outside the hull even for the shortest cast.
+    if(run.bite.category==='snap'){
+      const l=run.landing, dx=l.x-run.x, dz=l.z-run.z;
+      const reach=Math.max(7.35,run.rail+2);
+      const gain=.45*Math.max(0,1-reach/Math.max(.01,Math.hypot(dx,dz)));
+      run.reel.heavy={x:l.x,z:l.z,dx:dx*gain,dz:dz*gain};
+    }
     fire('onBiteWash', false);
     fire('onBig', null);
     say(RT.v2.settings.toggle ? 'Hooked. Press to start or stop the reel.' : 'Got it! Hold to reel it in.');
@@ -6647,7 +6656,7 @@ RT.game = (function () {
   /* ── Choices on the spot card ─────────────────────────────────────────── */
 
   function chooseTroll() {
-    if (!run) return;
+    if (!run || run.state===S.RUSH) return;
     if (run.state === S.WAITING) putLineAway();
     if (vessel().id === 'foot') { standOnDock(true); return; }
     /* Trolling on means this patch is behind you. Without saying so the cue
@@ -6732,6 +6741,7 @@ RT.game = (function () {
       case S.CHARGE:  updateCharge(dt);  break;
       case S.FLYING:  updateFlying(dt);  break;
       case S.WAITING: updateWaiting(dt); break;
+      case S.RUSH:    updateRush(dt); break;
       case S.HOOKING: updateHooking(dt); break;
       case S.REELING: updateReeling(dt); break;
       case S.LANDING: updateLanding(dt); break;
@@ -7260,6 +7270,41 @@ RT.game = (function () {
     fire('onFlash', 'bite');
   }
 
+  // The original roll still has to be hooked and reeled all the way in.
+  // Nothing is lost on a missed hook or an unfinished retrieve.
+  function startRush() {
+    const l=run.landing, dx=l.x-run.x, dz=l.z-run.z;
+    const range=Math.max(.01,Math.hypot(dx,dz));
+    // Cross from the open side of the picture, under the actual tackle.
+    // Use the cast direction so the shadow also works on either rail.
+    const side=run.fishSide==='left'?-1:1;
+    // Use the hook depth here, not the bed or the distance of the cast.
+    const depthFt=l.rig?.depthFt||0;
+    const surface=1-U.smoothstep(U.clamp((depthFt-2.5)/5,0,1));
+    l.rush={x:l.x,z:l.z,fx:-side*dz/range,fz:side*dx/range,side,depthFt,surface,
+      // The dark patch includes the displaced water. Keep it readable
+      // at the last few pixels of water below the horizon on long casts.
+      span:Math.max(U.clamp(range*.85,7.35,11.7),range*.46),age:-CFG.RUSH_TIME};
+    run.state=S.RUSH;
+    run.timer=0;
+    run.teaseAt=null;
+    stopReeling();
+    RT.audio.stopReelLoop();
+    run.reelSound=false;
+    fire('onReel',null);
+    RT.audio.rigRush?.(side,surface);
+  }
+
+  function updateRush(dt) {
+    run.timer+=dt;
+    run.waterTime+=dt;
+    if(run.timer<CFG.RUSH_TIME)return;
+    // Commit exactly once at impact. No fish was taken from the shoal.
+    RT.audio.lineSnap();
+    if(run.landing.rush.surface>.5)RT.audio.splash();
+    finishLanding(resolveCatch('snap'),null);
+  }
+
   function updateHooking(dt) {
     run.timer += dt;
     /* Said again while the take waits. The banner and the wash are already up
@@ -7379,7 +7424,17 @@ RT.game = (function () {
       progress: r.progress, holding: reelHolding,
       strain: r.strain, running, warning: r.phase === 'warn'
     });
-    if (run.landing?.rig) {
+    if(r.heavy){
+      // Keep the line, camera and shadow on the same spot. The hook
+      // stays submerged until the final kick takes the terminal rig.
+      const l=run.landing, p=r.progress*(2-r.progress);
+      l.x=r.heavy.x-r.heavy.dx*p;
+      l.z=r.heavy.z-r.heavy.dz*p;
+      if(l.rig){
+        const bottom=chart()?.depthAt(l.x,l.z) ?? l.depthFt;
+        l.rig.depthFt=Math.min(r.hookDepthFt*(1-.14*p),Math.max(0,bottom-.35));
+      }
+    }else if (run.landing?.rig) {
       // A run takes the fish back down as line peels off the spool.
       const depth = r.hookDepthFt || 0;
       run.landing.rig.depthFt = U.lerp(depth, Math.min(depth, 1.5), r.progress);
@@ -7451,6 +7506,7 @@ RT.game = (function () {
   function landFish() {
     const r = run.reel;
     // Time resting the switch or following a run instruction never costs size.
+    if(run.bite.category==='snap')return startRush();
     const q = catchQuality(r);
     const outcome = resolveCatch(run.bite.category, run.bite.speciesId, q, run.bite);
     outcome.quality = q;
@@ -7756,10 +7812,10 @@ RT.game = (function () {
                ? 'dingusreveal' : 'catchreveal',
       outcome,
       // No quip on an empty hook: there is nothing there to be funny about.
-      quip: (outcome.type === 'fish' || outcome.type === 'empty')
+      quip: (outcome.type === 'fish' || outcome.type === 'empty' || outcome.type === 'snap')
               ? null : pickQuip(outcome.id),
       art: catchArtSrc(outcome),
-      placeholder: CATCH_PLACEHOLDER_EMOJI[outcome.id] || '' + ic('fish') + '',
+      placeholder: outcome.type==='snap' ? ic('hook') : CATCH_PLACEHOLDER_EMOJI[outcome.id] || '' + ic('fish') + '',
       advanced, echo:outcome.firstEver?'':run.echo?.message,
       missedDepth,
       justCompleted: !wasDone && nowDone,
@@ -7874,6 +7930,8 @@ RT.game = (function () {
 
   function updateLanding(dt) {
     const before=landingPhase(run);
+    const rush=run.landing?.rush;
+    if(rush && run.timer<.13 && run.timer+dt>=.13)RT.audio.rigKick?.(rush.side,rush.surface);
     run.timer += dt;
     const phase=landingPhase(run);
     if(rodFish(run) && before<.92 && phase>=.92)RT.audio.splash();
@@ -9128,7 +9186,15 @@ RT.game = (function () {
       bobberObj.visible = fishing;
       aimLine.visible = (r.state === S.AIM || r.state === S.CHARGE);
       landMark.visible = aimLine.visible;
-      if(impact){
+      const rush=(r.state===S.RUSH || r.state===S.LANDING) && r.landing?.rush;
+      if(rush)rush.age=r.state===S.RUSH ? r.timer-CFG.RUSH_TIME : r.timer;
+      if(impact && rush){
+        impact.visible=rush.surface>0 && rush.age>=0 && rush.age<.60 && !reducedMotion();
+        if(impact.visible){
+          impact.position.set(rush.x,.06,rush.z);
+          impact.userData.step(rush.age/1.13,true,Math.max(1,rush.span/9),rush.surface);
+        }
+      }else if(impact){
         impact.visible=r.state===S.WAITING && !!r.landing && !r.landing.onShore &&
           r.waterTime<1 && !reducedMotion();
         if(impact.visible){
@@ -9174,7 +9240,7 @@ RT.game = (function () {
       }
       const l = r.landing;
       const dredge = r.state===S.WAITING && l?.drag && !l.tooDeep && !l.onShore ? l : null;
-      lake.update(lastDt, camPos, boatObj.position, bobberObj.visible ? bobberObj : null,hull,dredge);
+      lake.update(lastDt, camPos, boatObj.position, bobberObj.visible ? bobberObj : null,hull,dredge,rush);
     }
 
     function placeBoat(x, z, head, dt) {
@@ -9355,8 +9421,8 @@ RT.game = (function () {
       const side = r.fishSide === 'left' ? -1 : 1;
       // Lean over the rail for the close-up. Pulling a small fish all the
       // way to the centre seat took it through the hull on both strokes.
-      const landed=r.state===S.LANDING;
-      const wound=r.state===S.REELING ? r.reel.progress :
+      const landed=r.state===S.LANDING && !r.landing?.rush;
+      const wound=r.state===S.REELING && !r.reel.heavy ? r.reel.progress :
         r.state===S.WAITING ? r.landing?.drag?.progress || 0 : 0;
       const lean=rodObj.userData.net ? 0 : landed ? 1 : ease01((wound-.35)/.56);
       const eyeSide=U.lerp(.55,Math.max(.55,r.halfBeam),lean);
@@ -9406,7 +9472,7 @@ RT.game = (function () {
       // pitching down during the overhead stroke. Blend directions at the
       // same distance, so the far-horizon target cannot drown out a close one.
       const flight=r.state===S.FLYING;
-      if(!rodObj.userData.net && (flight||r.state===S.WAITING||r.state===S.HOOKING||r.state===S.REELING)){
+      if(!rodObj.userData.net && (flight||r.state===S.WAITING||r.state===S.HOOKING||r.state===S.REELING||r.landing?.rush)){
         const target=flight?r.landing:bobberTrack(r);
         if(target){
           const d=Math.hypot(target.x-camPos.x,target.z-camPos.z);
@@ -9423,7 +9489,7 @@ RT.game = (function () {
       /* Landing: look AT the fish, not out across the lake. The eye going up
          with it is most of what makes it feel like something being lifted -
          and it saves hoisting the fish over the treeline to get it in shot. */
-      if (r.state === S.LANDING) {
+      if (landed) {
         if (rodObj.userData.net && rodObj.userData.head) {
           // Let the handle do the lift. Follow it gently over the same
           // inspection stroke, keeping a fixed horizon in steady mode.
@@ -9501,7 +9567,7 @@ RT.game = (function () {
          planks you are standing on. */
       const landingLat=r.landing?Math.abs(boatFrameOf(r,r.landing.x,r.landing.z).lat):DOCK_RAIL;
       const rail = vessel().id === 'foot' ? U.clamp(landingLat,4.1,DOCK_RAIL) : (r.rail || CFG.RAIL_OFF);
-      if (r.state === S2.LANDING) return out(.6, side * rail);
+      if (r.state === S2.LANDING && !r.landing?.rush) return out(.6, side * rail);
       if (!r.landing) return null;
       const L = boatFrameOf(r, r.landing.x, r.landing.z);
       if (r.state === S2.FLYING) {
@@ -9511,6 +9577,7 @@ RT.game = (function () {
         return out(U.lerp(2.2, L.along, t), U.lerp(side * rail, L.lat, t));
       }
       if (r.state === S2.REELING && r.reel) {
+        if(r.reel.heavy)return out(L.along,L.lat);
         const k = U.clamp(r.reel.progress, 0, 1);
         /* A run swings the fish about, but only ever OUTBOARD - half-rectified
            and signed by the rail, so it can never cross through the hull. */
@@ -9525,7 +9592,8 @@ RT.game = (function () {
         if (lat * side < rail) lat = side * rail;
         return out(U.lerp(L.along, 0.6, k)+surge*Math.sin(age*3.7)*1.53, lat);
       }
-      if (r.state === S2.WAITING || r.state === S2.HOOKING) return out(L.along, L.lat);
+      if (r.state === S2.WAITING || r.state === S2.HOOKING || r.state===S2.RUSH ||
+          (r.state===S2.LANDING && r.landing.rush)) return out(L.along, L.lat);
       return null;
     }
 
@@ -9645,6 +9713,15 @@ RT.game = (function () {
         bend=held?(hasMagnet() ? .265 : tight ? .185 : .12)+.022*Math.sin(t*9):
           (tight?.101:.045)+tap*(tight?.148:.032)+jig;
         pitch=held?.17+.015*Math.sin(t*6):tight?.104+jig-tap*.046:-.025;
+      } else if(r.state===S.RUSH || (r.state===S.LANDING && r.landing?.rush)){
+        // The blank takes the load before the line parts. Its existing
+        // spring supplies the rebound. Never jolt the player's camera.
+        const age=r.landing.rush.age;
+        const pull=age<0 ? ease01(1+age/.225) : 0;
+        const recoil=age>=0 && !reduced ? Math.exp(-7*age)*Math.sin(age*19) : 0;
+        const load=age<0 ? 1-ease01((age+CFG.RUSH_TIME)/.49) : 0;
+        pitch=.035+.39*load+(reduced?0:.145*pull+.21*recoil);
+        bend=.049+.21*load+(reduced?.08:.87)*pull;
       } else if(r.state===S.HOOKING){
         pitch=.175;
         bend=.49+(reduced?0:.037*Math.sin(t*12));
@@ -9673,7 +9750,7 @@ RT.game = (function () {
       }
       const stepTime=Math.min(lastDt,.1);
       const lifting=r.state===S.LANDING&&!hasMagnet()&&r.lastCatch?.type!=='snap';
-      const follow=fight||r.state===S.HOOKING?1:held?(hasMagnet()?.73:.51):
+      const follow=fight||r.state===S.HOOKING||r.state===S.RUSH?1:held?(hasMagnet()?.73:.51):
         lifting?1-ease01(r.timer/.34):0;
       if(cast||r.state===S.AIM||r.state===S.SPOT||r.state===S.CARD)m.follow=0;
       else if(reduced)m.follow=follow;
@@ -9692,14 +9769,14 @@ RT.game = (function () {
         m.side+=(side-m.side)*(1-Math.exp(-13*stepTime));
       }
       const tightLine=r.state===S.WAITING && r.landing?.rig && r.landing.rig.mode!=='float';
-      m.tension=U.clamp(fight?.82+.18*load:held?.66:r.state===S.HOOKING?.82:r.state===S.LANDING?.79:tightLine?.55:.13,0,1);
+      m.tension=U.clamp(r.state===S.RUSH?ease01(1+r.landing.rush.age/.26):fight?.82+.18*load:held?.66:r.state===S.HOOKING?.82:r.state===S.LANDING?.79:tightLine?.55:.13,0,1);
       m.pay=airborne?ease01(air/.18)*(1-ease01((air-.28)/.72)):0;
       m.wind=reduced?0:Math.sin(t*1.65)*.008;
       m.rate=runOut?-(.58+.26*size+.089*pulse):winding?(held?(hasMagnet() ? .62:1.05):1-.29*size+.071*Math.sin(t*6)):0;
       m.casting=cast;
       if(lastDt>0)RT.audio.reelMotion?.(Math.sign(m.rate),Math.min(1,Math.abs(m.rate)),m.tension);
       const pump=reduced||cast?0:.006*Math.sin(2.35*t)+.009*Math.sin(t*6)*Math.abs(m.rate);
-      const atRail=r.state===S.LANDING?ease01(r.timer/.32):0;
+      const atRail=r.state===S.LANDING&&!r.landing?.rush?ease01(r.timer/.32):0;
       // Carry the rod tip high while standing up from the helm. Otherwise
       // the swinging leader crosses the foredeck before we face the lake.
       const rising=r.rodEye-(cam.position.y-boatObj.position.y);
@@ -9746,7 +9823,7 @@ RT.game = (function () {
     // take, then let the buoyancy recover against a taut line. Use the
     // continuous fight clock because the reminder timer resets as we wind.
     function floatOnWater(r,u,bt,still) {
-      const waiting=r.state===S.WAITING, reel=r.state===S.REELING?r.reel:null;
+      const waiting=r.state===S.WAITING||r.state===S.RUSH, reel=r.state===S.REELING?r.reel:null;
       const age=r.waterTime||0;
       let lift=1,lean=0,roll=0,wake=.18;
       if(waiting){
@@ -9779,7 +9856,8 @@ RT.game = (function () {
       const yaw=Math.atan2(r.x-bt.x,r.z-bt.z);
       bobberObj.rotation.set(lean,yaw,roll,'YXZ');
       bobberObj.userData.ripple=wake;
-      const pivot=u.waterline*lift;
+      const plunge=r.state===S.RUSH && !still ? ease01(1+r.landing.rush.age/.16) : 0;
+      const pivot=u.waterline*lift-.37*plunge;
       bobberObj.position.y=pivot*Math.cos(lean)*Math.cos(roll);
       return pivot;
     }
@@ -9873,10 +9951,11 @@ RT.game = (function () {
       const u=rodObj.userData, bare=!!RT.game.tackleBroken?.(), mag=!bare&&hasMagnet();
       const landing=r.state===S.LANDING;
       const inspecting=landing&&rodFish(r);
+      const brokenEnd=bare && landing && r.landing?.rush && !reducedMotion() && r.timer<.64;
       const take=(r.state===S.HOOKING||r.state===S.REELING)&&r.bite?.category==='fish';
-      const onLine=take||!!(landing&&r.lastCatch?.id&&r.lastCatch.type!=='empty');
+      const onLine=take||!!(landing&&!bare&&r.lastCatch?.id&&r.lastCatch.type!=='empty');
       const still=reducedMotion();
-      const wet=r.state===S.WAITING || r.state===S.HOOKING || r.state===S.REELING;
+      const wet=r.state===S.WAITING || r.state===S.RUSH || r.state===S.HOOKING || r.state===S.REELING;
       const rig=(wet || landing || r.state===S.FLYING) ? r.landing?.rig : null;
       if(u.weightedBody){
         const preview=r.state===S.CHARGE || r.state===S.AIM;
@@ -9886,8 +9965,8 @@ RT.game = (function () {
       const sinks=mag||!u.useFloat;
       bobberObj.visible=bobberObj.visible&&!bare;
       if(!isNet){
-        // There is no outgoing line to an invisible target after a break.
-        u.line.visible=!bare;
+        // The free end springs back to the guide. The rig stays gone.
+        u.line.visible=!bare || !!brokenEnd;
         const tool=equippedTool();
         u.magnet.userData.setHeavy(tool?.id==='heavy_magnet',tool?.id==='magnet_2');
         u.magnet.visible=mag;
@@ -9945,7 +10024,7 @@ RT.game = (function () {
           u.magnet.position.y=-under-_v2.y;
           u.magnet.visible=!!near || (!ft && r.landing.onShore);
         }
-        if (r.state === S.LANDING) {
+        if (r.state === S.LANDING && !r.landing?.rush) {
           const t=landingPhase(r),fish=ensureCatch(r);
           // Lift straight up beside the boat, then draw the catch closer.
           // Reverse the order on release so the tail is out over water
@@ -10118,7 +10197,7 @@ RT.game = (function () {
           RT.catches.swim(hooked,swimTime,still?0:fighting?1:.6);
         }
       }
-      RT.art.updateRodRig(rodObj,bend,bobberObj.position);
+      RT.art.updateRodRig(rodObj,bend,bobberObj.position,brokenEnd?r.timer:null);
       if(isNet){
         const dipping=r.state===S.FLYING && r.netScoop;
         const at=dipping?r.landing:predictLanding(aimCentre(),.6);
