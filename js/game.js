@@ -9449,13 +9449,10 @@ RT.game = (function () {
               // Frame the body, leaving space above its mouth for the float.
               const center=.405*catchLen-(showFloat?.065:.035);
               _v2.y-=center*ease01(r.timer/.88);
-              // The tail hangs to the left of the mouth. On narrow screens
-              // aim through the body so a turning fin stays in the shot.
-              if(cam.aspect<.95){
-                // As the fish turns to swim away, the tail moves farther
-                // left of the mouth. Track its middle through the turn.
-                const turn=reducedMotion()?0:ease01((landingPhase(r)-.805)/.13);
-                const bias=(.16+.25*turn)*catchLen*ease01((.95-cam.aspect)/.4)*ease01(r.timer/.88);
+              // Stay centred under the hook until the tail swings left on release.
+              if(cam.aspect<.95 && !reducedMotion()){
+                const turn=ease01((landingPhase(r)-.805)/.13);
+                const bias=.41*turn*catchLen*ease01((.95-cam.aspect)/.4);
                 _v.set(camPos.z-_v2.z,0,_v2.x-camPos.x).normalize();
                 _v2.addScaledVector(_v,-bias);
               }

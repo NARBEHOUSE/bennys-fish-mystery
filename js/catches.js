@@ -2439,6 +2439,12 @@
     model.rotation.y=Math.atan2(cam.x-model.position.x,cam.z-model.position.z);
     specimen.rotation.x=0;
     specimen.rotation.y=(alive ? .19:.39)+sin(time*3)*.32*k;
+    // The mouth is the pivot. Let the body settle under it as the lift slows.
+    // Keep the little tail beats independent of the swing about the hook.
+    const sway=alive && k ? .075*Math.exp(-1.9*elapsed)*sin(7*elapsed)+.009*sin(5*time) : 0;
+    specimen.rotation.z=alive
+      ? (pi/2+sway)*(1-release)-.475*release
+      : .061*sin(time*2.3/Math.sqrt(mass))*k;
     // A drop narrows as it accelerates. Keep these out of the reduced-motion path.
     for(let j=1;j<model.children.length;j++) {
       const drop=model.children[j], age=(elapsed*2.65625+j*.374)%1;
@@ -2446,11 +2452,8 @@
       if(!drop.visible)continue;
       const r=(.004+.004*(1-age))*Math.min(1,mass*2);
       drop.scale.set(r,r*(1+2.38*age),r);
-      drop.position.set(drop.userData.offset-(alive ? .18*mass:0),-mass*.64-age*age*.83,.022*sin(j*5.1));
+      drop.position.set(drop.userData.offset,-mass*.64-age*age*.83,.022*sin(j*5.1));
     }
-    specimen.rotation.z=alive
-      ? (pi/2-.13-.218*sin(t*pi))*(1-release*1.33)+.061*sin(time*13)*(1-t)*k
-      : .061*sin(time*2.3/Math.sqrt(mass))*k;
     if(alive) {
       swim(specimen,time*1.4,k*(.235+.67*(1-t)+release));
       const [mesh,tag]=specimen.children;
