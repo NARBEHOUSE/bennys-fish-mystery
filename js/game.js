@@ -3440,7 +3440,19 @@ RT.game = (function () {
     };
   }
 
+  function waitingAtSpot(dt) {
+    // Give the scanner as long as it needs at a reachable shoal. Choosing
+    // the other direction passes it. A pointer can still take the helm.
+    if (run.tapTurn > 0) {
+      run.tapTurn -= dt;
+      if (run.tapTurn <= 0) setSteer(0);
+    }
+    return !!(run.helmSpot && !run.pullLock && !run.steerDir && run.rudder == null &&
+        run.helmSpot.key !== run.skipSpot && tapCastEdge());
+  }
+
   function updateSteer(dt) {
+    if (waitingAtSpot(dt)) return;
     /* Put the helm over and the boat turns; let go and it comes back to
        straight. */
     let want = 0;
@@ -3620,7 +3632,7 @@ RT.game = (function () {
        is the same gesture - so dragging across the lake kept committing to
        fishing spots. A pointer player has the fish card to press instead
        (pullOverTo), which is one tap and needs no timing at all. */
-    const held = run.steerDir ? (run.steerDir < 0 ? 'left' : 'right') : null;
+    const held = run.steerDir && !run.tapTurn ? (run.steerDir < 0 ? 'left' : 'right') : null;
     const pull = run.pullLock || held;
     /* HOLDING THE HELM IS STEERING, NOT STOPPING.
        A long hold used to pull the boat over onto open water after four and a
@@ -4039,6 +4051,8 @@ RT.game = (function () {
    * units short of the thing it just agreed to fish.
    */
   function enterSpot(spot, side) {
+    run.helmSpot = run.skipSpot = null;
+    run.tapTurn = 0;
     run.current = spot;
     run.fishSide = side || 'right';
     run.state = S.ARRIVE;
@@ -5585,6 +5599,9 @@ RT.game = (function () {
     const near = !!holdingFor || !!along || cued;
     const side = spot ? spot.shoals[0].side : null;
     const card = near && spot ? shoalInfo(spot, side) : null;
+    run.helmSpot = run.state === S.STEER && card?.inRange && tapCastEdge()
+      ? { side, key:card.key, name:card.fishName } : null;
+    if (run.skipSpot !== run.helmSpot?.key) run.skipSpot = null;
     pushGuide(card);
     fire('onSpots', {
       left:  side === 'left'  ? card : null,
@@ -5936,6 +5953,7 @@ RT.game = (function () {
 
   /** Steering, exactly like the racer: -1 left, +1 right, 0 coast. */
   function setSteer(dir) {
+    if (run) run.tapTurn = 0;
     if (!run || run.state !== S.STEER) { if (run) run.steerDir = 0; return; }
     run.steerDir = dir;
     // A switch takes control back from a resting mouse.
@@ -5964,8 +5982,21 @@ RT.game = (function () {
    */
   function setLateralTarget(frac) {
     if (!run || run.state !== S.STEER) return;
+    run.tapTurn = 0;
     run.rudder = U.clamp(frac, 0, 1) * 2 - 1;
     run.steerDir = 0;
+  }
+
+  function chooseHelm(side) {
+    if (run?.state !== S.STEER || run.pullLock) return;
+    if (run.helmSpot?.side === side) {
+      setSteer(0);
+      pullOverTo(side);
+      return;
+    }
+    run.skipSpot = run.helmSpot?.key;
+    setSteer(side === 'left' ? -1 : 1);
+    run.tapTurn = 0.9;
   }
 
   /** Absolute pointer aiming: screen position picks the cast angle outright. */
@@ -6019,11 +6050,12 @@ RT.game = (function () {
     run.drawTime = 0;
     run.aim = aimCentre();
     run.aimDir = 1;
-    run.aimSweeping = false;
+    run.aimSweeping = !!tapCastEdge();
     run.power = 0;
     run.powTick = 0;
-    say('Aim your cast. Hold to swing it round. Press and hold to push the ' +
-        'cast out, then let go to throw it.');
+    say(window.NarbeShot?.incremental() ? 'Adjust aim in steps. Choose Charge, then adjust power and choose Cast.' : tapCastEdge()
+      ? 'Aim sweeps automatically. Press ' + window.NarbeSwitchInput.label('select') + ' to start power. Press again to cast.'
+      : 'Aim your cast. Hold to swing it round. Press and hold to push the cast out, then let go to throw it.');
     pushAim();
   }
 
@@ -6042,42 +6074,61 @@ RT.game = (function () {
   function lockAim(quiet) {
     if (!run || run.state !== S.AIM) return;
     run.state = S.CHARGE;
-    // A tap always has seven feet of line. The meter tracks hold time,
-    // independent of the rod, angle and water underneath the target.
+    run.aimSweeping = false;
+    resetCharge();
+    if (!quiet) say(tapCastEdge() ? 'Locked. Press Select to start power.' : 'Locked. Now hold to push the cast out.');
+    fire('onAim', null);
+    pushCharge();
+  }
+
+  function tapCastEdge() {
+    if (!window.NarbeSwitchInput?.desktop) return null;
+    const prefs = window.NarbeScanManager?.getSwitchPreferences?.();
+    if (prefs?.selectionActivation === 'press') return 'press';
+    return prefs?.longPressShortcuts === false ? 'release' : null;
+  }
+
+  function resetCharge() {
+    // The meter starts at zero. Keep the existing minimum seven feet of line.
     run.chargeProgress = 0;
     run.power = 100 * castDistance(run,0) / run.range;
     run.powTick = 0;
     run.zoneOn = false;
     run.zoneT = 0;
     run.drawTime = 0;
-    run.aimSweeping = false;
     run.charging = false;
-    if (!quiet) say('Locked. Now hold to push the cast out.');
-    fire('onAim', null);
+    run.tapCasting = false;
+  }
+
+  function cancelTapCast() {
+    if (run?.state !== S.CHARGE || !run.tapCasting) return;
+    resetCharge();
     pushCharge();
   }
 
-  /**
-   * One press does the whole cast: taking the aim and starting the meter are
-   * the same act, and letting go throws it.
-   *
-   * There used to be a lock-in step between them, and it could only be worked
-   * by a TAP - a press under 400ms. A switch held the way switches are
-   * actually held simply never locked anything in, so the aimer sat there and
-   * the cast never happened. Nothing in this game may require a short press.
-   */
-  function beginCharge() {
+  /** Lock and start in one gesture. No short-tap timing is required. */
+  function beginCharge(byTap = false) {
     if (!run) return;
     if (run.state === S.AIM) {
       lockAim(true);
-      say('Let go to cast.');
+      if (!byTap) say('Let go to cast.');
+    } else if (run.state !== S.CHARGE) return;
+    else if (byTap) resetCharge();
+    if (byTap) {
+      run.tapCasting = true;
+      RT.castCycle?.reset();
+      say(window.NarbeShot?.incremental() ? 'Power zero. Choose More power to cast farther.' :
+        'Power rising. Press ' + window.NarbeSwitchInput.label('select') + ' again to cast.');
+    } else {
+      // A pointer taking over starts its own hold-and-release gesture.
+      cancelTapCast();
     }
     setCharging(true);
   }
 
   function setCharging(on) {
     if (!run || run.state !== S.CHARGE) return;
-    run.charging = !!on;
+    run.charging = run.tapCasting || !!on;
   }
 
   // Charge controls distance. A quick tap still gets a compact backcast,
@@ -6092,9 +6143,10 @@ RT.game = (function () {
     r.castingSound=false;
   }
 
-  /** Cast at whatever is on the meter. A full meter does this by itself. */
-  function releaseCast() {
-    if (!run || run.state !== S.CHARGE) return;
+  /** Only a fresh Select action can commit a tap-started cast. */
+  function releaseCast(byTap = false) {
+    if (!run || run.state !== S.CHARGE || (run.tapCasting && !byTap)) return;
+    run.tapCasting = false;
     const frac = run.power / 100;
     run.landing = predictLanding(run.aim, frac);
     if(RT.v2.settings.aim && !run.landing.shoal){
@@ -6384,7 +6436,7 @@ RT.game = (function () {
     }
     fire('onBiteWash', false);
     fire('onBig', null);
-    say(RT.v2.settings.toggle ? 'Hooked. Press to start or stop the reel.' : 'Got it! Hold to reel it in.');
+    say(toggleReelEnabled() ? 'Hooked. Press to start or stop the reel.' : 'Got it! Hold to reel it in.');
     return true;
   }
 
@@ -6482,6 +6534,17 @@ RT.game = (function () {
   let reelHolding = false;
   let reelButton=false;
   function stopReeling(){reelHolding=reelButton=false;}
+  function toggleReelEnabled() {
+    return RT.v2.settings.toggle || !!tapCastEdge();
+  }
+  function tapReel() {
+    if (run?.state !== S.REELING && run?.state !== S.WAITING) return;
+    // Unlike the pointer handle, a single switch must also be able to
+    // recover an empty hook that landed on shore or beyond the rod's range.
+    reelHolding = !reelHolding;
+    reelButton = false;
+    say(reelHolding ? 'Reeling. Press again to stop.' : 'Stopped.');
+  }
   function setReelHold(on) {
     if(RT.v2.settings.toggle && (run?.state===S.REELING || (run?.state===S.WAITING && hasMagnet()))) {
       if(on && !reelButton) reelHolding = !reelHolding;
@@ -6798,9 +6861,7 @@ RT.game = (function () {
     /**
    * Go and fish that side - the pointer's way of pulling over.
    *
-   * Only ever called from a tap on a "fish spotted" card, so there is always
-   * something over there worth going to. Switch players do not get this: they
-   * have the hold, which does the same job with the one control they have.
+   * Called by a pointer on a fish card or by the matching helm arrow.
    */
   function pullOverTo(side) {
     if (!run || run.state !== S.STEER) return false;
@@ -7021,12 +7082,25 @@ RT.game = (function () {
   }
 
   function updateAim(dt) {
-    if (run.aimSweeping) {
+    if ((run.aimSweeping || tapCastEdge()) && !RT.castShot?.frozen()) {
       run.aim += run.aimDir * CFG.AIM_SWEEP * dt;
       if (run.aim > aimMax()) { run.aim = aimMax(); run.aimDir = -1; }
       if (run.aim < aimMin()) { run.aim = aimMin(); run.aimDir = 1; }
     }
     pushAim();
+  }
+
+  function adjustCast(delta) {
+    if (run.state === S.AIM) {
+      const lo = aimMin(), width = aimMax() - lo;
+      const position = Math.min(20, Math.max(-20, Math.round((run.aim - lo) / width * 40) - 20 + delta));
+      run.aim = lo + width * (position + 20) / 40;
+      pushAim();
+      return !position ? 'Center' : Math.abs(position * 5) + ' percent ' + (position < 0 ? 'left' : 'right');
+    }
+    run.chargeProgress = Math.min(1, Math.max(0, Math.round(run.chargeProgress * 20 + delta) / 20));
+    updateCharge(0);
+    return Math.round(run.chargeProgress * 100) + ' percent power';
   }
 
   // The first half second adds one foot. Blend into an even sweep over
@@ -7044,15 +7118,18 @@ RT.game = (function () {
 
   function updateCharge(dt) {
     let l;
-    if (run.charging && run.power < 100) {
+    if (run.charging && (run.power < 100 || run.tapCasting)) {
       run.drawTime = Math.min(drawSeconds,run.drawTime + dt);
-      run.chargeProgress += dt / RT.v2.settings.castSeconds;
+      const stepPower = dt / RT.v2.settings.castSeconds;
+      if (run.tapCasting && RT.castCycle) {
+        if (!RT.castShot.frozen()) run.chargeProgress = RT.castCycle.advance(run.chargeProgress,1,stepPower,dt);
+      } else run.chargeProgress += stepPower;
       if(run.chargeProgress>=1-1e-9)run.chargeProgress=1;
       run.power = chargedPower(run);
       l = predictLanding(run.aim,run.power / 100);
       const inZone = !!l.shoal;
       const step = Math.floor(100 * run.chargeProgress / CFG.CHARGE_TICK_PCT);
-      if (step > run.powTick) { run.powTick = step; RT.audio.chargeTick(run.chargeProgress); }
+      if (step !== run.powTick) { run.powTick = step; RT.audio.chargeTick(run.chargeProgress); }
 
       /* Arriving over fish is a rising two-note chime and a word; staying
          there is a quiet pulse; leaving is one low note. Somebody who cannot
@@ -7069,10 +7146,10 @@ RT.game = (function () {
            anything else in the way is just "the fish". */
         const yours = wantsShoal(l.shoal) ||
                       !!(run.current && !run.current.open && l.shoal.key === run.current.key);
-        say(hasMagnet() ? (l.shoal.isPlace ? 'Over the salvage - let go.'
-                                           : 'Over the bottom you want - let go.')
-            : l.shoal.isPlace ? 'On the spot - let go.'
-            : yours ? 'On your fish - let go.' : 'On the fish - let go.');
+        const target = hasMagnet() ? (l.shoal.isPlace ? 'Over the salvage' : 'Over the bottom you want')
+            : l.shoal.isPlace ? 'On the spot' : yours ? 'On your fish' : 'On the fish';
+        say(target + (window.NarbeShot?.incremental() && run.tapCasting ? '. Choose Cast.' :
+          run.tapCasting ? ' - press ' + window.NarbeSwitchInput.label('select') + '.' : ' - let go.'));
       } else if (!inZone && run.zoneOn) {
         run.zoneOn = false;
         RT.audio.tone(520, 0.07, { vol: 0.08 });
@@ -7083,8 +7160,8 @@ RT.game = (function () {
       }
     }
     pushCharge(l);
-    // A full charge throws by itself — the farthest cast, no timing needed.
-    if (run.power >= 100) releaseCast();
+    // Only a native hold casts automatically at the limit.
+    if (run.power >= 100 && !run.tapCasting) releaseCast();
   }
 
   function updateFlying(dt) {
@@ -7224,7 +7301,7 @@ RT.game = (function () {
         save.magToldHow = true;
         persist();
         run.magNag = 0;
-        say(RT.v2.settings.toggle
+        say(toggleReelEnabled()
           ? 'Press the reel to bring the magnet all the way in. Press again to pause.'
           : 'Hold the reel to drag the magnet all the way back. Let go to pause.');
       } else if (run.magNag > 16 && (run.magNags || 0) < 2) {
@@ -7232,7 +7309,7 @@ RT.game = (function () {
            stopped rather than somebody who is getting on with it. */
         run.magNag = 0;
         run.magNags = (run.magNags || 0) + 1;
-        say(RT.v2.settings.toggle ? 'Press the reel to drag it back.' : 'Hold the reel to drag it back.');
+        say(toggleReelEnabled() ? 'Press the reel to drag it back.' : 'Hold the reel to drag it back.');
       }
       return;
     }
@@ -7255,6 +7332,7 @@ RT.game = (function () {
     }
     if (run.bite.category === 'nothing') { say('Nothing yet. Still out there.'); rebite(); return; }
     run.state = S.HOOKING;
+    if (tapCastEdge()) stopReeling();
     run.teaseAt = null;
     run.timer = 0;
     run.hookNudge = 0;
@@ -7317,7 +7395,7 @@ RT.game = (function () {
     }
     // Miss the window and it spits the hook. Then it bites again, and again,
     // for as long as you care to sit there — a missed take costs only time.
-    if (!RT.v2.settings.bites && run.timer >= run.hookWindow) {
+    if (!RT.v2.settings.bites && !tapCastEdge() && run.timer >= run.hookWindow) {
       run.state = S.WAITING;
       fire('onBig', null);
       fire('onBiteWash', false);
@@ -7360,7 +7438,7 @@ RT.game = (function () {
         r.runLen = runLengthFor(r.seed, r.runIx, r.wild || 0);
         r.surged = false;
         RT.audio.lineCreak();
-        fire('onBig', RT.v2.settings.drag || RT.v2.settings.toggle ? 'DRAG PROTECTED' : 'LET IT RUN!');
+        fire('onBig', RT.v2.settings.drag || toggleReelEnabled() ? 'DRAG PROTECTED' : 'LET IT RUN!');
       }
     } else if (r.phase === 'run') {
       r.phaseT += dt;
@@ -7393,7 +7471,7 @@ RT.game = (function () {
       // A run takes line back: the bar goes with it, and so does the float.
       r.progress = Math.max(0, r.progress - CFG.RUN_TAKE * dt);
       // Hauling against a running fish is the only way to lose one.
-      if (reelHolding && !RT.v2.settings.drag && !RT.v2.settings.toggle) {
+      if (reelHolding && !RT.v2.settings.drag && !toggleReelEnabled()) {
         r.strain = Math.min(1, r.strain + dt / strainSnap());
         r.maxLoad = Math.max(r.maxLoad||0,r.strain);
       }
@@ -7416,7 +7494,7 @@ RT.game = (function () {
     run.timer += dt;
     if (!reelHolding && !running && run.timer >= CFG.NUDGE_EVERY) {
       run.timer = 0;
-      say(RT.v2.settings.toggle ? 'Press once to reel.' : 'Press and hold to reel it in.');
+      say(toggleReelEnabled() ? 'Press once to reel.' : 'Press and hold to reel it in.');
     }
     if (reelHolding || running) run.timer = 0;
 
@@ -10340,9 +10418,10 @@ RT.game = (function () {
     goToDock, enterShop, castOff, returnToDock,
     isPlaying, isSteering, isFishing, isFighting,
     pause, resume, quitToMenu,
-    setSteer, setLateralTarget, clearPointerSteer, pullOverTo, setAimFrac, flipArmed, getArmed,
-    startAim, setAimSweep, lockAim, beginCharge, setCharging, releaseCast,
-    hookFish, setReelHold, stopReeling, chooseTroll, afterCatchCard,
+    setSteer, setLateralTarget, clearPointerSteer, pullOverTo, setAimFrac, flipArmed, getArmed, chooseHelm,
+    startAim, setAimSweep, lockAim, beginCharge, setCharging, releaseCast, tapCastEdge, cancelTapCast, adjustCast,
+    get reelHolding() { return reelHolding; },
+    hookFish, setReelHold, stopReeling, tapReel, chooseTroll, afterCatchCard,
     isSolved, haveTheParts,
     /* The word that goes in front of a name. A net haul is called "5 tiny
        fish" and everything landed is announced as "A " plus its name, so this

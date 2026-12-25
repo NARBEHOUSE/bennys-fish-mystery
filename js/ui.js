@@ -14,7 +14,7 @@
  *
  *   steering   hold  = go that way        tap = swap the armed side (1-switch)
  *   aiming     hold  = swing the aimer (SPACE)
- *   casting    press = start pushing it out, let go = throw  (full auto-casts)
+ *   casting    hold and release (full auto-casts), or On Press to start and press again to throw
  *   fish on    press = hook it
  *   reeling    hold  = bring it in
  *   any card   tap   = pick the highlighted row
@@ -215,7 +215,40 @@ RT.ui = (function () {
   }
 
 
-  // Explicit stationary menu/world/map bridge. Fishing controls never enter it.
+  // Reuse the two helm arrows and the live Options button. A reachable
+  // fish stays put while the player scans, including when parked.
+  function helmKey() {
+    if (ctx() !== 'game' || !G.run || G.state !== G.S.STEER || !G.tapCastEdge()) return null;
+    const spot = G.run.helmSpot;
+    return 'helm:' + (spot ? spot.key + ':' + spot.side : 'open');
+  }
+  function helmContext() {
+    const key = helmKey();
+    if (!key) return null;
+    const spot = G.run.helmSpot;
+    const turn = (side, id) => ({
+      id:side, element:$(id),
+      label:spot?.side === side ? 'Pull over ' + side + ' for ' + spot.name : 'Turn ' + side,
+      action() { if (helmKey() === key) G.chooseHelm(side); }
+    });
+    return {key, statusHost:choiceHost('fish-world-status',$('app')), items:[
+      turn('left','steerArrowL'), turn('right','steerArrowR'),
+      {id:'options', element:$('pauseBtn'), label:'Options. Pause fishing', action:()=>openPause()}
+    ]};
+  }
+  function syncHelm() {
+    const key = helmKey();
+    const old = choiceScan?.active ? choiceScan.context.key : null;
+    if (key !== old && (key || old?.startsWith('helm:'))) syncChoiceScan();
+    if (!key && helmVisible) {
+      helmVisible = false;
+      $('pauseBtn').classList.remove('focused');
+      for (const id of ['steerArrowL','steerArrowR']) $(id).style.outline = '';
+      paintArmed();
+    }
+  }
+  let helmVisible = false;
+
   let choiceScan=null, choiceBraking=false, choiceAuto=false;
   const choiceMemory=new Map();
   function choiceId(it){return String(it.id || it.key || it.card?.title || stripTags(it.label));}
@@ -226,7 +259,7 @@ RT.ui = (function () {
   const menuButtons=()=>layout==='box'?$('panelMenu').querySelectorAll('.menuItem'):$('panelMenu').children;
   function choiceContext(){
     const kind=ctx();
-    if(kind==='game')return null;
+    if(kind==='game')return helmContext();
     if(kind==='map')return {key:'map',statusHost:choiceHost('fish-map-status',$('mapView')),items:[{id:'close-map',label:'Close map',element:$('mapClose'),action:closeMap}]};
     if(kind==='world')return {key:'world:'+worldPlace,statusHost:choiceHost('fish-world-status',$('app')),items:worldItems.map((it,n)=>({
       id:it.key,label:it.speech,element:it.domId?$(it.domId):$('scanFrame'),labelElement:it.domId==='dockHud'?$('dockZone'):it.domId?$(it.domId):$('scanFrame'),nativeIndex:n,
@@ -246,7 +279,15 @@ RT.ui = (function () {
       },
       onHighlight(item,state,context){
         if(!context||state.suspended)return;
-        if(context.key==='map'){mapFocused=!!item;$('mapClose').classList.toggle('focused',!!item);}
+        if(context.key.startsWith('helm:')){
+          helmVisible = true;
+          for (const arrow of context.items.slice(0,2)) {
+            arrow.element.classList.add('on');
+            arrow.element.style.outline = item === arrow ? '4px solid var(--focus)' : '';
+          }
+          $('pauseBtn').classList.toggle('focused', item?.id === 'options');
+        }
+        else if(context.key==='map'){mapFocused=!!item;$('mapClose').classList.toggle('focused',!!item);}
         else if(context.key.startsWith('world:')){worldIndex=item?.nativeIndex??-1;applyWorldFocus();}
         else {
           index=item?.nativeIndex??-1;
@@ -1053,9 +1094,13 @@ RT.ui = (function () {
   }
 
   function defaultHint() {
+    const key = role => {
+      const name = window.NarbeSwitchInput?.label?.(role) || (role === 'scan' ? 'Space' : 'Enter');
+      return '<strong>' + name.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;') + '</strong>';
+    };
     const keys = isOneSwitch()
-      ? '<strong>ENTER</strong> picks the highlighted row'
-      : '<strong>SPACE</strong> to scan &bull; <strong>ENTER</strong> to select';
+      ? key('select') + ' picks the highlighted row'
+      : key('scan') + ' to scan &bull; ' + key('select') + ' to select';
     return isTouchScreen() ? ('Tap a row to pick it &bull; ' + keys) : keys;
   }
 
@@ -1156,6 +1201,10 @@ RT.ui = (function () {
   function refresh() { setScreen(screen, { preserve:true, announce:false }); }
 
   function optionRow([id,label,help='']){
+    if (G.tapCastEdge() && ['toggle','bites','drag'].includes(id)) {
+      const speech = label + ' is on for switch taps. ' + help;
+      return {id,label,value:'On for taps',speech,action:()=>U.speak(speech)};
+    }
     const value = () => {
       const v=RT.v2.settings[id];
       if(id==='castSeconds')return v+' seconds';
@@ -1219,7 +1268,7 @@ RT.ui = (function () {
         ['warning','Longer warning','Two seconds to prepare before a run.'],
         ['steady','Steady camera','Level horizon and constant fishing lens.'],
         ['motion','Reduce motion','Steady camera, still water and fewer effects.'],
-        ['castSeconds','Cast time','Hold from 7 feet to full range on any rod.']
+        ['castSeconds','Cast time','Time from 7 feet to full range on any rod.']
       ].map(optionRow).concat({label:'Back',action:()=>setScreen('settings',{restore:true})})
     }),
     mix: () => ({
@@ -1268,16 +1317,12 @@ RT.ui = (function () {
           /* Auto Scan doubles as the control scheme across the whole hub, so
              the row says which scheme it picks rather than just on or off. */
           { label: 'Auto Scan', value: autoScan ? 'On — One Switch' : 'Off — Two Switches',
-            speech: autoScan
-              ? 'Auto Scan on. One switch: Enter plays the game.'
-              : 'Auto Scan off. Two switches: Space steers left, Enter steers right.',
+            speech: autoScan ? 'Auto Scan on. One switch.' : 'Auto Scan off. Two switches.',
             action: () => {
               if (!sm) return;
-              sm.toggleAutoScan();
+              if (sm.toggleAutoScan({refresh})) return;
               refresh();
-              U.speak(sm.getSettings().autoScan
-                ? 'Auto scan on. One switch. Enter plays the game.'
-                : 'Auto scan off. Two switches. Space is left, Enter is right.');
+              U.speak(sm.getSettings().autoScan ? 'Auto scan on. One switch.' : 'Auto scan off. Two switches.');
             } },
 
           { label: 'Scan Speed', value: (speed / 1000) + 's',
@@ -3142,6 +3187,7 @@ RT.ui = (function () {
       return;
     }
     showOverlay(false);
+    if (G.state === G.S.AIM && G.tapCastEdge()) G.setAimSweep(true);
     U.speak('Back to it');
   }
 
@@ -3318,8 +3364,10 @@ RT.ui = (function () {
     gearEl.setAttribute('aria-label',
       gear.length ? gear.map(g => g.name).join(', ') : '');
     $('hudMoney').textContent = '$' + h.money;
-    $('hudHint').textContent = h.hint || '';
-    $('hudHint').style.display = h.hint ? '' : 'none';
+    const hint = $('hudHint');
+    hint.dataset.normal = h.hint || '';
+    hint.textContent = hint.dataset.choice || hint.dataset.normal;
+    hint.style.display = hint.textContent ? '' : 'none';
   }
 
   /**
@@ -3530,6 +3578,7 @@ RT.ui = (function () {
   function onSteer() { paintArmed(); }
 
   function paintArmed() {
+    if (helmVisible) return;
     const l = $('steerArrowL'), r = $('steerArrowR');
     if (!l || !r) return;
     const on = !overlayOn && !!G.run && G.isSteering() && isOneSwitch();
@@ -3587,7 +3636,7 @@ RT.ui = (function () {
     }
   }
 
-  /** The power meter. Stops dead at full — and casts by itself. */
+  /** The power meter shows the distance for the displayed charge. */
   function onCharge(c) {
     const el = $('charge');
     if (!c) { el.classList.remove('on'); return; }
@@ -3613,6 +3662,14 @@ RT.ui = (function () {
                          : yours ? 'ON YOUR FISH' : 'ON THE ' + String(c.shoalName || 'FISH').toUpperCase())
       : mag ? 'OPEN BOTTOM' : 'OPEN WATER';
     $('chargeLabel').textContent = label + ' — ' + c.distance + ' ft';
+    const hint = el.querySelector('.castHint');
+    if (hint && hint.dataset.native !== undefined) {
+      hint.dataset.normal = G.run?.tapCasting ?
+        (window.NarbeShot?.incremental() ? 'Choose power, then Cast.' : 'Use ' + window.NarbeSwitchInput.label('select') + ' to cast.') :
+        hint.dataset.native;
+      const message = hint.dataset.choice || hint.dataset.normal;
+      if (hint.textContent !== message) hint.textContent = message;
+    }
     el.classList.toggle('good', !!c.onShoal);
     el.classList.toggle('best', yours);
   }
@@ -3628,20 +3685,21 @@ RT.ui = (function () {
     $('reelProgressBar').style.width = (r.progress * 100).toFixed(1) + '%';
     // Strain only means anything during a run, so the bar only shows then.
     el.style.setProperty('--rod-side',G.run?.fishSide==='left'?-1:1);
-    el.classList.toggle('protected',!!(RT.v2.settings.drag || RT.v2.settings.toggle));
+    const toggle = RT.v2.settings.toggle || !!G.tapCastEdge();
+    el.classList.toggle('protected',!!(RT.v2.settings.drag || toggle));
     $('reelStrainBar').style.width = ((r.strain || 0) * 100).toFixed(0) + '%';
     if (r.magnet) {
-      const label = RT.v2.settings.toggle
+      const label = toggle
         ? (r.holding ? 'PRESS TO PAUSE' : 'PRESS TO REEL')
         : (r.holding ? 'REELING IN' : 'HOLD TO REEL');
       $('reelPrompt').textContent = label + ' · ' + Math.floor(r.progress * 100) + '%';
       return;
     }
     $('reelPrompt').textContent =
-      r.running && (RT.v2.settings.drag || RT.v2.settings.toggle) ? 'DRAG PROTECTED' :
+      r.running && (RT.v2.settings.drag || toggle) ? 'DRAG PROTECTED' :
       r.running ? (r.holding ? 'RELEASE THE REEL!' : 'LET IT RUN!') :
       r.warning ? 'GET READY…' :
-      RT.v2.settings.toggle ? (r.holding ? 'REELING / PRESS TO STOP' : 'PRESS TO REEL') :
+      toggle ? (r.holding ? 'REELING / PRESS TO STOP' : 'PRESS TO REEL') :
       r.holding ? 'REELING — KEEP HOLDING' : 'PRESS AND HOLD';
   }
 
@@ -3740,7 +3798,7 @@ RT.ui = (function () {
        and a rudder with a number in it is somebody steering, which stood the
        quest helper down. The click that appeared to START the helper was
        clearing the rudder on the way up. */
-    if (st === S.STEER && !pointerHeld) return;
+    if (!pointerHeld && (st === S.STEER || G.tapCastEdge())) return;
     if (e.cancelable) e.preventDefault();
     AU.resume();
     if (st === S.STEER) G.setLateralTarget(fracFromClientX(e.clientX));
@@ -3782,7 +3840,7 @@ RT.ui = (function () {
       G.beginCharge();
       return;
     }
-    if (st === S.CHARGE) { G.setCharging(true); return; }
+    if (st === S.CHARGE) { G.beginCharge(); return; }
     if (st === S.REELING) { G.setReelHold(true); return; }
     onPointerMove(e);
   }
@@ -3830,6 +3888,8 @@ RT.ui = (function () {
     G.setSteer(0);
     G.stopReeling();
     G.setAimSweep(false);
+    G.cancelTapCast();
+    RT.castShot?.reset();
     G.setCharging(false);
   }
 
@@ -3858,7 +3918,7 @@ RT.ui = (function () {
       return;
     }
     if (st === S.CHARGE) {
-      G.setCharging(keyDown.Enter);
+      if (!G.tapCastEdge()) G.setCharging(keyDown.Enter);
       return;
     }
     /* Reeling - a fish on, or an empty line coming home - answers to EITHER
@@ -4010,6 +4070,63 @@ RT.ui = (function () {
 
   }
 
+  function selectCastPower() {
+    if (G.run.tapCasting) G.releaseCast(true);
+    else if (!G.run.charging) G.beginCharge(true);
+  }
+
+  function installFishingSwitches() {
+    if (!window.NarbeSwitchInput?.desktop) return;
+    const S = G.S;
+    const phases = [S.AIM,S.CHARGE,S.WAITING,S.HOOKING,S.REELING];
+    const pilot = window.NarbeGameTap = {
+      active: () => ctx() === 'game' && G.run && phases.includes(G.state) && !!G.tapCastEdge(),
+      identity: () => [G.state,!!G.run.tapCasting,pointerHeld].join(':')
+    };
+    const pauseButton = document.querySelector('#pauseBtn');
+    const hudHint = document.querySelector('#hudHint');
+    const castHint = document.querySelector('#charge .castHint');
+    if (castHint) castHint.dataset.native = castHint.textContent;
+    let litPause = false;
+    RT.castCycle = window.NarbeShot?.cycle();
+    RT.castShot = window.NarbeShot?.create({
+      active: () => !pointerHeld && pilot.active(),
+      label: () => G.state === S.HOOKING ? 'Hook' :
+        G.state === S.WAITING || G.state === S.REELING ? (G.reelHolding ? 'Stop reeling' : 'Reel') :
+        G.run.tapCasting ? 'Cast' : 'Charge',
+      pause: () => openPause(),
+      speak: text => U.speak(text),
+      directions: () => G.state === S.AIM ? ['Aim left','Aim right'] :
+        G.run.tapCasting ? ['Less power','More power'] : null,
+      adjust: delta => G.adjustCast(delta),
+      highlight(item, status, value) {
+        // The helm and live fishing share the same Options button.
+        if (litPause || item?.id === 'pause') {
+          litPause = item?.id === 'pause';
+          pauseButton?.classList.toggle('focused', litPause);
+        }
+        const select = window.NarbeSwitchInput.label('select');
+        const choice = status?.parked ? 'Parked · ' + select + ' to resume' :
+          item ? [item.label, value, status?.braked ? 'Scan paused' : '', select + ' selects'].filter(Boolean).join(' · ') : '';
+        const activeHint = G.state === S.CHARGE ? castHint : hudHint;
+        for (const hint of [hudHint, castHint]) {
+          if (!hint) continue;
+          hint.dataset.choice = hint === activeHint ? choice : '';
+          hint.textContent = hint.dataset.choice || hint.dataset.normal || hint.dataset.native || '';
+          if (hint === hudHint) hint.style.display = hint.textContent ? '' : 'none';
+        }
+      }
+    });
+    window.addEventListener('narbe-tap-action', ({detail}) => {
+      if (pointerHeld || !pilot.active() || detail.code !== 'Enter') return;
+      AU.resume();
+      RT.castShot?.reset();
+      if (G.state === S.AIM || G.state === S.CHARGE) selectCastPower();
+      else if (G.state === S.HOOKING) G.hookFish();
+      else G.tapReel();
+    });
+  }
+
   function onKeyUp(e) {
     if(choiceInput(e))return;
     if (!isSwitchKey(e.code)) return;
@@ -4082,8 +4199,7 @@ RT.ui = (function () {
       return;
     }
     if (st === S.CHARGE) {
-      // Letting go throws it — a full meter throws by itself.
-      if (k === 'Enter' || fromPointer) G.releaseCast();
+      if (fromPointer || (k === 'Enter' && !G.tapCastEdge())) G.releaseCast();
       return;
     }
     if (st === S.STEER) {
@@ -4107,6 +4223,7 @@ RT.ui = (function () {
    */
   function onInputCancelled(e) {
     if(ctx()!=='game'){clearKeys();choiceBraking=false;choiceScan?.cancelInput();return;}
+    if (G.tapCastEdge() && (G.state === G.S.AIM || G.state === G.S.CHARGE)) { clearKeys(); return; }
     const wasBackScanning = !!backRepeatTimer;
     clearTimeout(backHoldTimer); backHoldTimer = null;
     clearInterval(backRepeatTimer); backRepeatTimer = null;
@@ -4364,6 +4481,7 @@ RT.ui = (function () {
   /* Per frame: keep the dock's name plates on their objects, and keep the
      fishing buttons matched to whichever beat the player is on. */
   function tick() {
+    syncHelm();
     /* WHILE TROLLING, AND ONLY THEN. The bars sit at the bottom of the screen
        - which is where Walt's own recorded line about the hull says to look -
        and that is also where the rod, the float and the whole business of
@@ -4407,6 +4525,7 @@ RT.ui = (function () {
 
   function init() {
     initChoiceScan();
+    installFishingSwitches();
     G.callbacks.onHud = onHud;
     G.callbacks.onSpots = onSpots;
     G.callbacks.onGuide = onGuide;

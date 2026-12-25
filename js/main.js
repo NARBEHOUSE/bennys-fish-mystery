@@ -45,12 +45,13 @@
     reason.textContent=String(err?.message||err).slice(0,240);
     retry.type='button';retry.textContent='Reload from your last save';
     const hint=document.createElement('p');
-    hint.textContent='Press Space or Enter to try again.';
+    hint.textContent='Use either switch to try again.';
     el.append(h,reason,retry,hint);
     const reload=()=>window.location.reload();
     retry.onclick=reload;
-    window.addEventListener('keydown',event=>{
-      if(event.key===' '||event.key==='Enter'){
+    window.NarbeSwitchInput?.registerLiveAction?.(() => retry, reload);
+    window.addEventListener('keyup',event=>{
+      if(['Space','Enter','NumpadEnter'].includes(event.code)){
         event.preventDefault();event.stopImmediatePropagation();
         if(!event.repeat)reload();
       }
