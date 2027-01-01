@@ -3196,9 +3196,8 @@ RT.ui = (function () {
 
      Walt's map, opened from Options. It covers the screen - a chart you have
      to squint at is no map at all - and there is exactly one thing on it to
-     press: Close, bottom right. Space or the first Auto Scan tick highlights
-     it; Enter closes it once highlighted. Escape closes it too, for anybody
-     on a keyboard.
+     press: Close, bottom right. Scan or the first Auto Scan tick highlights
+     it. Select closes it once highlighted.
      ══════════════════════════════════════════════════════════════════════ */
 
   let mapOn = false, mapFrom = null, mapTimer = null, mapFocused = false;
@@ -3963,35 +3962,15 @@ RT.ui = (function () {
   }
 
   function onKeyDown(e) {
-    if(chapter&&!chapter.paused && (isSwitchKey(e.code)||e.code==='Escape')){
+    if (!isSwitchKey(e.code)) return;
+    if(chapter&&!chapter.paused){
       e.preventDefault();
       if(!e.repeat){ignoreUntilRelease[normKey(e.code)]=true;pauseChapter();}
       return;
     }
     if(choiceInput(e))return;
-    if (mapOn) {
-      if (e.code === 'Escape') { closeMap(); return; }
-      if (!isSwitchKey(e.code)) return;
-      e.preventDefault();
-      return;                    // resolved on release, like everything else
-    }
-    if (e.code === 'Escape') {
-      if(overlayOn && G.isSolved() && ['missions','signals','discovery'].includes(screen)){
-        e.preventDefault();
-        if(!e.repeat){
-          if(screen==='missions')closeMissionLog();
-          else setScreen(screen==='discovery'?'signals':'missions',{restore:true});
-        }
-        return;
-      }
-      if(overlayOn&&screen==='kit'){
-        if(!e.repeat){if(boxRow)scanBoxRow('');else leaveKit();}
-        return;
-      }
-      openPause(); return;
-    }
-    if (!isSwitchKey(e.code)) return;
     e.preventDefault();
+    if (mapOn) return; // Resolved on release.
     const k = normKey(e.code);
     if (ignoreUntilRelease[k]) return;
     if (keyDown[k] || e.repeat) return;  // blur can clear the held record before repeat
